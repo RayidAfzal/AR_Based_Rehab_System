@@ -1,7 +1,7 @@
 """
 game_finger_touch_fes.py - AR Finger Touch game + simulated EMS relay assist (proof of concept).
 
-Replaces game_finger_tap.py (same function name and return values, so Rehab.py needs no change).
+Launched from Rehab.py as the fifth game, "Finger Touch" (Finger Tap is still there). Also runs on its own.
 
 Goal: touch the red ball with your fingertip. The program tracks the fingertip and the ball on screen.
 When the ball is to the LEFT of the fingertip the LEFT relay switches on, RIGHT -> RIGHT relay, ABOVE -> UP

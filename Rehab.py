@@ -28,6 +28,18 @@ except Exception as e:
 else:
     TEAM_IMPORT_ERROR = ""
 
+# Finger Touch (FES relay assist) lives in finger_fes/. Imported separately so that a
+# problem there never disables the other games.
+try:
+    from finger_fes.game_finger_touch_fes import run_finger_tap as run_finger_touch
+except Exception as e:
+    run_finger_touch = None
+    FES_IMPORT_ERROR = str(e)
+else:
+    FES_IMPORT_ERROR = ""
+# Keep relay logs together instead of in whatever folder the app was started from.
+os.environ.setdefault("FES_LOG_DIR", get_data_path("fes_logs"))
+
 # ============================================================
 # CONFIG
 # ============================================================
@@ -38,7 +50,7 @@ BASE_DIR     = os.path.dirname(os.path.abspath(__file__))
 CSV_FILE      = get_data_path("patient_data.csv")
 PATIENTS_FILE = get_data_path("patients.json")
 
-GAME_OPTIONS  = ["Finger Tap", "Balloon Rehab", "Laser Slice", "Fruit Ninja"]
+GAME_OPTIONS  = ["Finger Tap", "Balloon Rehab", "Laser Slice", "Fruit Ninja", "Finger Touch"]
 LEVEL_OPTIONS = ["Easy", "Medium", "Hard"]
 
 COLORS = {
@@ -612,6 +624,11 @@ class NeuroRehabApp(ctk.CTk):
         level = self.selected_level.get()
         pid   = self.active_patient["id"]
 
+        if game == "Finger Touch" and run_finger_touch is None:
+            messagebox.showerror("Module Missing",
+                f"Could not import Finger Touch.\n\n{FES_IMPORT_ERROR}")
+            return
+
         self.set_busy(True)
         self.withdraw()
 
@@ -624,6 +641,8 @@ class NeuroRehabApp(ctk.CTk):
                 score, acc, rt, motor = run_laser_game(level)
             elif game == "Fruit Ninja":
                 score, acc, rt, motor = run_fruit_ninja(level)
+            elif game == "Finger Touch":
+                score, acc, rt, motor = run_finger_touch(level)
             else:
                 raise ValueError("Unknown game selection.")
 
