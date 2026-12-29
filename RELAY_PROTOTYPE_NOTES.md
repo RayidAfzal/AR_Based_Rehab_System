@@ -22,10 +22,11 @@ Order: 1 idle check -> 2 click test -> 7 exclusivity -> 5 watchdog -> 6 limit. P
 (`--active-high` is gpio only). Idle check fails = flip ACTIVE_LOW or fix the jumper, reflash.
 
 ## 3. Game
-`claude/game_balloon_rehab_fes.py` (in the project) = `game_balloon_rehab.py` plus six `# FES` blocks (drop-in, same function name; copy it next to your game files and diff against your original).
-Put `fes_assist/` next to it. Settings via environment: `FES_DIRS=2|4`, `FES_BACKEND=sim|serial`,
+`game_balloon_rehab.py` is now the FES version (the original is in Git history); relay calls are marked `# FES`.
+It loads `finger_fes/fes_assist/`. `CAMERA_INDEX=n` forces one camera; otherwise it tries 1, then 0.
+Settings via environment: `FES_DIRS=2|4`, `FES_BACKEND=sim|serial`,
 `FES_PORT=COMx`, `FES_DEADZONE_PX=55`, `FES_LOG_DIR=.`.
-Keys: F1 arm/disarm, F2 e-stop (latched), F3 reset (stays disarmed). Never arms by itself.
+Keys: A or F1 arm/disarm, E or F2 e-stop (latched), F3 reset (stays disarmed). Never arms by itself.
 Target = nearest target-colour balloon (sticky), or the basket while a balloon is held.
 Why Balloon and not Laser Slice: Laser Slice is aimed by wrist tilt from a fixed spot, so there is no
 hand-to-target travel for a relay to assist.

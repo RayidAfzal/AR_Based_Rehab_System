@@ -85,33 +85,32 @@ def run_balloon_game(level):
     bar_font      = pygame.font.SysFont("arial", 20, bold=True)
 
     # ── Camera + MediaPipe ────────────────────────────────────────────────────
-    # Camera pinned to index 1 -- confirmed via diagnostic to be the actual
-    # USB webcam on this setup. Backends are validated with an actual
-    # read(), not just isOpened() -- some backends (MSMF, CAP_ANY) can
-    # report isOpened()=True while never delivering a single frame.
-    import time as _time
-    _BACKENDS_TO_TRY = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
-    cam = None
-    for backend in _BACKENDS_TO_TRY:
-        cam = cv2.VideoCapture(1, backend)
-        if cam.isOpened():
-            _ok, _frame = cam.read()
-            if (_ok and _frame is not None and _frame.ndim == 3
-                    and _frame.shape[2] == 3 and _frame.shape[0] > 0
-                    and _frame.shape[1] > 0):
-                break
-        cam.release()
-        _time.sleep(0.3)
-    else:
-        cam = None
-    if cam is None or not cam.isOpened():
-        if cam is not None:
-            cam.release()
+    # Camera 1 (the USB webcam) is tried first, then camera 0. Set CAMERA_INDEX to
+    # force one camera. Backends are validated with an actual read(), not just
+    # isOpened() -- some backends (MSMF, CAP_ANY) can report isOpened()=True
+    # while never delivering a single frame.
+    def open_camera(indices):
+        for index in indices:
+            for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+                cap = cv2.VideoCapture(index, backend)
+                if cap.isOpened():
+                    ok, img = cap.read()
+                    if (ok and img is not None and img.ndim == 3 and img.shape[2] == 3
+                            and img.shape[0] > 0 and img.shape[1] > 0):
+                        return cap
+                cap.release()
+                time.sleep(0.3)
+        return None
+
+    env_index   = os.environ.get("CAMERA_INDEX", "").strip()
+    cam_indices = [int(env_index)] if env_index.isdigit() else [1, 0]
+    cam = open_camera(cam_indices)
+    if cam is None:
         pygame.quit()
         raise RuntimeError(
-            "Could not open the webcam (index 1). Check that it's plugged in, "
-            "not in use by another application, and allowed under Windows camera "
-            "privacy settings."
+            f"Could not open the webcam (tried index {', '.join(map(str, cam_indices))}). "
+            "Check that it's plugged in, not in use by another application, and allowed "
+            "under Windows camera privacy settings."
         )
     cam.set(cv2.CAP_PROP_FRAME_WIDTH,  WIDTH)
     cam.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
@@ -130,12 +129,14 @@ def run_balloon_game(level):
     )
 
     # ── FES relay assist (optional) ───────────────────────────────────────────
-    # FES: relay switching demo. Needs fes_assist/fes_game_hook.py; if it is missing or fails to
+    # FES: relay switching demo. Needs finger_fes/fes_assist/fes_game_hook.py; if it is missing or fails to
     # start the game runs exactly as before. Settings via env vars: FES_DIRS=2|4, FES_BACKEND=sim|serial.
     fes = None
     try:
         import sys as _sys
-        _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fes_assist"))
+        _fes_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "finger_fes", "fes_assist")
+        if _fes_dir not in _sys.path:
+            _sys.path.insert(0, _fes_dir)
         from fes_game_hook import FesHook
         fes = FesHook(WIDTH, HEIGHT)
     except Exception as _e:
@@ -452,7 +453,7 @@ def run_balloon_game(level):
                 aborted = True
             if event.type == pygame.KEYDOWN:
                 if fes:
-                    fes.handle_key(event.key)   # FES: F1 arm/disarm, F2 e-stop, F3 reset
+                    fes.handle_key(event.key)   # FES: A arm/disarm, E e-stop, F3 reset
                 if event.key == pygame.K_ESCAPE:
                     running = False
                     aborted = True

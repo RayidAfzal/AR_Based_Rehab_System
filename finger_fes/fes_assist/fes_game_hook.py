@@ -13,7 +13,8 @@ switched off when the hand reaches the target. Opposite directions are exclusive
 safety limits still apply (a long approach is therefore cut into pulses: on / "LIMIT" / rest / on ...).
 Nothing moves physically; the relay LED/click (or a sim click) and the on-screen indicator show it.
 
-Keys (operator):  F1 arm / disarm     F2 e-stop (latched)     F3 reset e-stop (stays DISARMED)
+Keys (operator):  A or F1 arm / disarm    E or F2 e-stop (latched)    F3 reset e-stop (stays DISARMED)
+A and E match Finger Touch. Reset is F3 only, because R picks the red balloon in Balloon Rehab.
 
 Settings (environment variables, so the game code does not change):
     FES_DIRS=2|4          2 = left/right only (default), 4 = left/right/up/down
@@ -21,7 +22,7 @@ Settings (environment variables, so the game code does not change):
     FES_DEADZONE_PX=55    "reached" radius in screen pixels
     FES_LOG_DIR=.         where fes_log_*.csv / fes_ctrl_*.csv are written
 
-Nothing here arms automatically: the relay can only close after the operator presses F1.
+Nothing here arms automatically: the relay can only close after the operator presses A or F1.
 """
 from __future__ import annotations
 
@@ -105,7 +106,7 @@ class FesHook:
         self._t0 = clock()
         self.rows = 0
         print(f"[FES] {self.directions} directions, backend={self.backend_kind}, "
-              f"dead zone {dz_px:.0f}px. F1 arm/disarm, F2 e-stop, F3 reset. Log: {self.log_path}")
+              f"dead zone {dz_px:.0f}px. Log: {self.log_path}")
 
     # ---- operator keys ----------------------------------------------------
     def handle_key(self, key) -> None:
@@ -113,12 +114,12 @@ class FesHook:
             import pygame
         except Exception:
             return
-        if key == pygame.K_F1:
+        if key in (pygame.K_a, pygame.K_F1):
             if self.ctrl.state == StimController.ARMED:
                 self.ctrl.disarm()
             else:
                 self.ctrl.arm()
-        elif key == pygame.K_F2:
+        elif key in (pygame.K_e, pygame.K_F2):
             self.ctrl.estop("operator")
         elif key == pygame.K_F3:
             self.ctrl.reset()
@@ -269,7 +270,7 @@ class FesHook:
         lines = [f"relay: {relay}", f"{self.kind}: {info.get('dist_px', 0):4.0f}px   {why}"]
         for k, ln in enumerate(lines):
             win.blit(small.render(ln, True, (255, 255, 255)), (px + 14, py + 208 + k * 22))
-        hint = small.render("F1 arm  F2 e-stop  F3 reset", True, (170, 170, 170))
+        hint = small.render("A arm  E e-stop  F3 reset", True, (170, 170, 170))
         win.blit(hint, (px + 14, py + ph - 24))
 
     # ---- end -----------------------------------------------------------------------
