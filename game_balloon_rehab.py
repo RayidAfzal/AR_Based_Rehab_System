@@ -6,7 +6,7 @@ def run_balloon_game(level):
     Returns: (score, accuracy, avg_response_time, motor_index)
     Press ESC at any time to exit back to the main UI.
     """
- 
+
     import pygame
     import cv2
     import numpy as np
@@ -16,7 +16,7 @@ def run_balloon_game(level):
     import time
     import os
     from PIL import Image as PILImage
- 
+
     # ── Resolution ────────────────────────────────────────────────────────────
     WIDTH, HEIGHT = 1920, 1080
     FPS = 30
@@ -25,16 +25,16 @@ def run_balloon_game(level):
     # Each entry: (needed_targets, time_limit_seconds)
     LEVEL_CONFIGS = {
         "Easy": [
-            (4,  45.0),
-            (5,  43.0),
-            (6,  41.0),
-            (7,  39.0),
-            (8,  37.0),
+            (4,  90.0),
+            (5,  75.0),
+            (6,  70.0),
+            (7,  60.0),
+            (8,  60.0),
         ],
         "Medium": [
-            (6,  45.0),
-            (8,  43.5),
-            (10, 41.0),
+            (6,  60.0),
+            (8,  47.5),
+            (10, 45.0),
             (10, 39.5),
             (10, 38.0),
         ],
@@ -77,7 +77,7 @@ def run_balloon_game(level):
     win = pygame.display.set_mode((WIDTH, HEIGHT), pygame.FULLSCREEN)
     pygame.display.set_caption("AR Rehab – Balloon")
     clock = pygame.time.Clock()
- 
+
     font          = pygame.font.SysFont("arial", 30, bold=True)
     title_font    = pygame.font.SysFont("arial", 42, bold=True)
     feedback_font = pygame.font.SysFont("arial", 36, bold=True)
@@ -85,21 +85,67 @@ def run_balloon_game(level):
     bar_font      = pygame.font.SysFont("arial", 20, bold=True)
 
     # ── Camera + MediaPipe ────────────────────────────────────────────────────
-    cam = cv2.VideoCapture(0)
+    # Camera pinned to index 1 -- confirmed via diagnostic to be the actual
+    # USB webcam on this setup. Backends are validated with an actual
+    # read(), not just isOpened() -- some backends (MSMF, CAP_ANY) can
+    # report isOpened()=True while never delivering a single frame.
+    import time as _time
+    _BACKENDS_TO_TRY = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
+    cam = None
+    for backend in _BACKENDS_TO_TRY:
+        cam = cv2.VideoCapture(1, backend)
+        if cam.isOpened():
+            _ok, _frame = cam.read()
+            if (_ok and _frame is not None and _frame.ndim == 3
+                    and _frame.shape[2] == 3 and _frame.shape[0] > 0
+                    and _frame.shape[1] > 0):
+                break
+        cam.release()
+        _time.sleep(0.3)
+    else:
+        cam = None
+    if cam is None or not cam.isOpened():
+        if cam is not None:
+            cam.release()
+        pygame.quit()
+        raise RuntimeError(
+            "Could not open the webcam (index 1). Check that it's plugged in, "
+            "not in use by another application, and allowed under Windows camera "
+            "privacy settings."
+        )
     cam.set(cv2.CAP_PROP_FRAME_WIDTH,  WIDTH)
     cam.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
- 
+
+    # Bounds how long we'll wait for frames once opened, so a camera that
+    # opens but never delivers frames raises a clear error instead of
+    # spinning the main loop forever.
+    CAMERA_STALL_LIMIT = 150   # ~5s of consecutive failed reads at 30fps
+    consecutive_fail_count = 0
+
     mp_hands = mp.solutions.hands
     hands = mp_hands.Hands(
         max_num_hands=1,
         min_detection_confidence=0.7,
         min_tracking_confidence=0.7
     )
- 
+
+    # ── FES relay assist (optional) ───────────────────────────────────────────
+    # FES: relay switching demo. Needs fes_assist/fes_game_hook.py; if it is missing or fails to
+    # start the game runs exactly as before. Settings via env vars: FES_DIRS=2|4, FES_BACKEND=sim|serial.
+    fes = None
+    try:
+        import sys as _sys
+        _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fes_assist"))
+        from fes_game_hook import FesHook
+        fes = FesHook(WIDTH, HEIGHT)
+    except Exception as _e:
+        print(f"[FES] disabled: {_e}")
+        fes = None
+
     # ── Helpers ───────────────────────────────────────────────────────────────
     def dist(p1, p2):
         return math.hypot(p1[0] - p2[0], p1[1] - p2[1])
- 
+
     def dynamic_pinch(hand, threshold):
         index  = hand.landmark[mp_hands.HandLandmark.INDEX_FINGER_TIP]
         thumb  = hand.landmark[mp_hands.HandLandmark.THUMB_TIP]
@@ -108,7 +154,7 @@ def run_balloon_game(level):
         pd     = dist((index.x, index.y), (thumb.x, thumb.y))
         scale  = dist((wrist.x, wrist.y), (m_mcp.x, m_mcp.y))
         return pd < threshold * scale
- 
+
     def load_image(rel_path, size):
         try:
             base = os.path.dirname(os.path.abspath(__file__))
@@ -133,7 +179,7 @@ def run_balloon_game(level):
             pygame.draw.circle(surf, (200, 200, 200, 150),
                                (size[0]//2, size[1]//2), size[0]//2)
             return surf
- 
+
     BALLOON_SIZE = (110, 110)
     balloon_images = {
         "red":    load_image(resource_path("Images/red_ballon.png"),    BALLOON_SIZE),
@@ -144,6 +190,13 @@ def run_balloon_game(level):
         "heart":  load_image(resource_path("Images/Heart_ballon.png"),  BALLOON_SIZE),
     }
     basket_img = load_image(resource_path("Images/Basket.png"), (175, 175))
+    balloon_icons_small = {
+        k: pygame.transform.smoothscale(v, (40, 40)) for k, v in balloon_images.items()
+    }
+    balloon_keys = {
+        "red": "R", "green": "G", "yellow": "Y",
+        "star": "S", "moon": "M", "heart": "H",
+    }
 
     # ── Balloon class ─────────────────────────────────────────────────────────
     class Balloon:
@@ -155,16 +208,16 @@ def run_balloon_game(level):
             self.w = pic.get_width()
             self.h = pic.get_height()
             self.spawn_time = time.time()
- 
+
         def update(self):
             self.x += self.vx
             self.y -= self.vy
             if self.x < 0 or self.x > WIDTH - self.w:
                 self.vx *= -1
- 
+
         def draw(self):
             win.blit(self.pic, (self.x, self.y))
- 
+
         def rect(self):
             return pygame.Rect(self.x, self.y, self.w, self.h)
 
@@ -175,11 +228,13 @@ def run_balloon_game(level):
     COLOR_RED    = (255, 60, 60)
 
     # Semi-transparent pill/panel background for HUD
-    def draw_hud_panel(x, y, w, h, alpha=160):
+    def draw_hud_panel(x, y, w, h, alpha=160, accent=None):
         panel = pygame.Surface((w, h), pygame.SRCALPHA)
         panel.fill((0, 0, 0, alpha))
         pygame.draw.rect(panel, (0, 200, 80, 80), (0, 0, w, h), 2, border_radius=12)
         win.blit(panel, (x, y))
+        if accent is not None:
+            pygame.draw.rect(win, accent, (x, y, w, 5), border_radius=2)
 
     def draw_centered_text(surf, text, color, font_obj, cy, outline_color=(0, 0, 0)):
         """Draw text horizontally centered on surf with a thin outline for readability."""
@@ -219,13 +274,13 @@ def run_balloon_game(level):
     held_balloon     = None
     hand_trail       = []
     TRAIL_LEN        = 12
- 
+
     target_colour    = random.choice(list(balloon_images.keys()))
     score            = 0
     game_level       = 1          # 1-based display
     level_index      = 0          # 0-based for config lookup
     collected        = 0
- 
+
     needed_per_level, level_time_limit = get_level_config(level, level_index)
     level_start_time = time.time()
     time_bonus_display       = 0.0   # shown in HUD briefly after a correct drop
@@ -243,18 +298,21 @@ def run_balloon_game(level):
     MAX_THRESH       = 0.55
     hover_start_time = 0
     hover_balloon    = None
- 
+
     feedback_text    = ""
     feedback_color   = COLOR_WHITE
     feedback_timer   = 0
 
+    # Zones kept clear of the top HUD (stats card + target tab strip + timer
+    # bar occupy roughly y:20-210) and the bottom ESC hint (y:HEIGHT-40+) so
+    # the basket never renders underneath UI elements.
     BASKET_ZONES = [
-        (WIDTH - 180, 40),
-        (40, 40),
-        (WIDTH//2 - 65, 40),
-        (40, HEIGHT - 180),
-        (WIDTH - 180, HEIGHT - 180),
-        (WIDTH//2 - 65, HEIGHT - 180),
+        (WIDTH - 180, 250),
+        (40, 250),
+        (WIDTH//2 - 65, 250),
+        (40, HEIGHT - 260),
+        (WIDTH - 180, HEIGHT - 260),
+        (WIDTH//2 - 65, HEIGHT - 260),
     ]
     basket_zone_index  = 0
     basket_moved_timer = 0
@@ -348,22 +406,38 @@ def run_balloon_game(level):
 
     while running:
         ret, frame = cam.read()
-        if not ret:
+        frame_valid = (ret and frame is not None and frame.ndim == 3
+                       and frame.shape[2] == 3 and frame.shape[0] > 0 and frame.shape[1] > 0)
+        if not frame_valid:
+            consecutive_fail_count += 1
+            if fes:
+                fes.pause()   # FES: no frame = no tracking = relays off
+            if consecutive_fail_count > CAMERA_STALL_LIMIT:
+                if fes:
+                    fes.close()   # FES
+                cam.release()
+                cv2.destroyAllWindows()
+                pygame.quit()
+                raise RuntimeError(
+                    "Webcam stopped delivering frames. Try reconnecting it and "
+                    "starting the session again."
+                )
             continue
- 
+        consecutive_fail_count = 0
+
         frame = cv2.flip(frame, 1)
         frame = cv2.resize(frame, (WIDTH, HEIGHT))
         frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         results = hands.process(frame)
- 
+
         frame_surf = pygame.surfarray.make_surface(frame.swapaxes(0, 1))
         last_good_frame = frame_surf.copy()
         win.blit(frame_surf, (0, 0))
- 
+
         overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 60))
         win.blit(overlay, (0, 0))
- 
+
         hand_pos = None
         pinch    = False
 
@@ -377,6 +451,8 @@ def run_balloon_game(level):
                 running = False
                 aborted = True
             if event.type == pygame.KEYDOWN:
+                if fes:
+                    fes.handle_key(event.key)   # FES: F1 arm/disarm, F2 e-stop, F3 reset
                 if event.key == pygame.K_ESCAPE:
                     running = False
                     aborted = True
@@ -392,6 +468,8 @@ def run_balloon_game(level):
 
         # ── Timer expiry → FAIL ───────────────────────────────────────────────
         if time_left <= 0:
+            if fes:
+                fes.pause()   # FES: relays off before the blocking game-over screen
             pygame.display.update()          # show last frame before blocking
             choice = draw_game_over_screen(game_level, last_good_frame)
             if choice == "retry":
@@ -496,6 +574,19 @@ def run_balloon_game(level):
         else:
             hand_trail.clear()
 
+        # ── FES relay assist: hand -> target ──────────────────────────────────
+        # Target = the basket while a balloon is held, otherwise the target-colour balloon(s).
+        # hand_pos is None when no hand is tracked -> relays off.
+        if fes:
+            if held_balloon is not None:
+                _fes_targets = [("basket", basket_rect.center)]
+                _fes_kind = "basket"
+            else:
+                _fes_targets = [(id(b), (b.x + b.w / 2, b.y + b.h / 2))
+                                for b in balloons if b.is_target]
+                _fes_kind = "balloon"
+            fes.step(hand_pos, _fes_targets, _fes_kind)
+
         # ── Render balloons ───────────────────────────────────────────────────
         win.blit(basket_img, (basket_rect.x, basket_rect.y))
 
@@ -526,37 +617,58 @@ def run_balloon_game(level):
             win.blit(bonus_surf, (bx, by))
 
         # ══════════════════════════════════════════════════════════════════════
-        # ── TOP-CENTER HUD ────────────────────────────────────────────────────
+        # ── TOP-LEFT: stats card ──────────────────────────────────────────────
         # ══════════════════════════════════════════════════════════════════════
-        HUD_PANEL_W = 760
-        HUD_PANEL_H = 110
-        HUD_PANEL_X = (WIDTH - HUD_PANEL_W) // 2
-        HUD_PANEL_Y = 8
-        draw_hud_panel(HUD_PANEL_X, HUD_PANEL_Y, HUD_PANEL_W, HUD_PANEL_H)
-
-        # Row 1: Target | Score | Level
         assist_pct = int(((pinch_threshold - MIN_THRESH) / (MAX_THRESH - MIN_THRESH)) * 100)
-        row1 = f"🎈 Target: {target_colour.upper()}   |   Score: {score}   |   Level: {game_level}"
-        draw_centered_text(win, row1, COLOR_GREEN, font, HUD_PANEL_Y + 10)
+        STATS_X, STATS_Y, STATS_W, STATS_H = 20, 20, 320, 190
+        draw_hud_panel(STATS_X, STATS_Y, STATS_W, STATS_H, accent=COLOR_GREEN)
+        win.blit(balloon_icons_small[target_colour], (STATS_X + 16, STATS_Y + 14))
+        win.blit(font.render(f"Target: {target_colour.upper()}", True, COLOR_GREEN),
+                 (STATS_X + 66, STATS_Y + 22))
+        win.blit(font.render(f"Score: {score}", True, COLOR_WHITE),
+                 (STATS_X + 16, STATS_Y + 66))
+        win.blit(font.render(f"Level: {game_level}", True, COLOR_WHITE),
+                 (STATS_X + 16, STATS_Y + 100))
+        win.blit(hint_font.render(f"Collected: {collected} / {needed_per_level}", True, COLOR_WHITE),
+                 (STATS_X + 16, STATS_Y + 138))
+        win.blit(hint_font.render(f"Assist: {assist_pct}%", True, COLOR_WHITE),
+                 (STATS_X + 16, STATS_Y + 164))
 
-        # Row 2: Collected progress
-        row2 = f"Collected: {collected} / {needed_per_level}   |   Assist: {assist_pct}%"
-        draw_centered_text(win, row2, COLOR_WHITE, font, HUD_PANEL_Y + 46)
+        # ══════════════════════════════════════════════════════════════════════
+        # ── TOP-CENTER: target-option tab strip ───────────────────────────────
+        # ══════════════════════════════════════════════════════════════════════
+        TARGET_TINTS = {
+            "red": (200, 60, 60), "green": (60, 180, 90), "yellow": (210, 180, 40),
+            "star": (200, 160, 50), "moon": (120, 140, 200), "heart": (220, 90, 140),
+        }
+        tab_w, tab_h, gap = 170, 58, 8
+        total_tab_w = tab_w * 6 + gap * 5
+        tx0 = (WIDTH - total_tab_w) // 2
+        ty0 = 20
+        for col in balloon_images:
+            x = tx0
+            active = (col == target_colour)
+            tint = TARGET_TINTS[col]
+            box = pygame.Surface((tab_w, tab_h), pygame.SRCALPHA)
+            box.fill((*tint, 210) if active else (25, 25, 25, 150))
+            pygame.draw.rect(box, (255, 255, 255, 255 if active else 90),
+                              (0, 0, tab_w, tab_h), 2, border_radius=10)
+            win.blit(box, (x, ty0))
+            win.blit(balloon_icons_small[col], (x + 10, ty0 + 9))
+            label_col = COLOR_WHITE if active else (170, 170, 170)
+            win.blit(hint_font.render(f"{balloon_keys[col]}: {col.capitalize()}", True, label_col),
+                     (x + 58, ty0 + 20))
+            tx0 += tab_w + gap
 
-        # Row 3: Timer bar
-        draw_timer_bar(time_left, level_time_limit, HUD_PANEL_Y + 84)
-
-        # ── TOP-CENTER: Target change key hints ───────────────────────────────
-        HINT_PANEL_W = 680
-        HINT_PANEL_H = 32
-        HINT_PANEL_X = (WIDTH - HINT_PANEL_W) // 2
-        HINT_PANEL_Y = HUD_PANEL_Y + HUD_PANEL_H + 6
-        draw_hud_panel(HINT_PANEL_X, HINT_PANEL_Y, HINT_PANEL_W, HINT_PANEL_H, alpha=120)
-        hint_text = "Change Target → R: Red  G: Green  Y: Yellow  S: Star  M: Moon  H: Heart"
-        draw_centered_text(win, hint_text, COLOR_WHITE, hint_font, HINT_PANEL_Y + 6)
+        # Timer bar, centered below the tab strip
+        draw_timer_bar(time_left, level_time_limit, ty0 + tab_h + 14)
 
         # ── Bottom ESC hint ───────────────────────────────────────────────────
         win.blit(hint_font.render("ESC = exit to menu", True, (180, 180, 180)), (16, HEIGHT - 34))
+
+        # ── FES relay indicator (drawn last, on top of the game) ──────────────
+        if fes:
+            fes.draw(win, hand_pos)
 
         # ── Level progression (target count reached) ──────────────────────────
         if collected >= needed_per_level:
@@ -571,15 +683,17 @@ def run_balloon_game(level):
 
         pygame.display.update()
         clock.tick(FPS)
- 
+
     # ── Cleanup ───────────────────────────────────────────────────────────────
+    if fes:
+        fes.close()   # FES: all relays off, logs saved
     cam.release()
     cv2.destroyAllWindows()
     pygame.quit()
- 
+
     # ── Metrics ───────────────────────────────────────────────────────────────
     accuracy    = (correct_drops / total_drops * 100) if total_drops > 0 else 0.0
     avg_rt      = (sum(response_times) / len(response_times)) if response_times else 0.0
     motor_index = (accuracy * 0.5) + ((1.0 / avg_rt) * 50 if avg_rt > 0 else 0)
- 
+
     return score, accuracy, avg_rt, motor_index
