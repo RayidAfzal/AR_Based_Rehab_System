@@ -25,12 +25,23 @@ HARDWARE SETUP
 1. Run `generate_pen_marker.py` once to create/print `pen_marker.png`
    (ArUco DICT_4X4_50, ID 0). Print at ~3-4 cm square.
 2. Tape/glue it flat near the tip of a marker/pen, on a small cardboard tab,
-   perpendicular to the pen barrel, facing the camera. Trim any white border.
+   perpendicular to the pen barrel, facing the camera. Keep the white border around the
+   black square: the camera needs it to find the marker.
 3. Make sure the marker isn't fully covered by the patient's grip.
 
+CALIBRATION
+-----------
+Hold the pen tip on the first circle, then on the second. The first hold works
+out where the tip is relative to the marker; the second checks it, and
+calibration starts again if the two disagree.
+
 Returns: (score, accuracy, avg_response_time, motor_score)
+    accuracy          0-100: how much of each shape was traced, and how close to
+                      the line (0 at the edge of the allowed tolerance)
+    avg_response_time seconds from a shape appearing to the pen reaching its start
+    motor_score       0-100: 40% accuracy, 40% smoothness, 20% pace
 Press ESC at any time to exit back to the main UI.
-Press 'r' during a session to redo calibration.
+Press 'r' during a session to redo calibration (the session clock pauses).
 Press 1/2/3/4 during a session to switch shape type.
 """
 
@@ -39,6 +50,7 @@ def run_pen_tracing(level):
     import numpy as np
     import time
     import math
+    import os
     import random
     from datetime import datetime
 
@@ -76,7 +88,7 @@ def run_pen_tracing(level):
     # Type 1 is deliberately small and screen-centered so only wrist/finger
     # motion is needed — no reaching or arm swinging.
     TYPES = {
-        1: dict(label="Wrist & Finger Precision", shapes=["wave", "circle", "zigzag"],
+        1: dict(label="Wrist & Finger Precision", tab="Wrist & Finger", shapes=["wave", "circle", "zigzag"],
                 box_w_frac=0.20, box_h_frac=0.10, tolerance=16, trial_time_cap=40,
                 n_checkpoints=50, wave_cycles=4.0, zigzag_peaks=6, color=PAL["accent2"]),
         2: dict(label="Basic Shapes", shapes=["line", "circle", "square"],
@@ -114,32 +126,32 @@ def run_pen_tracing(level):
             return corners, ids
 
     # ── Camera ───────────────────────────────────────────────────────────
-    # Camera pinned to index 1 -- confirmed via diagnostic to be the actual
-    # USB webcam on this setup. Backends are validated with an actual
-    # read(), not just isOpened() -- some backends (MSMF, CAP_ANY) can
-    # report isOpened()=True while never delivering a single frame.
-    import time as _time
-    _BACKENDS_TO_TRY = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
-    cap = None
-    for backend in _BACKENDS_TO_TRY:
-        cap = cv2.VideoCapture(1, backend)
-        if cap.isOpened():
-            _ok, _frame = cap.read()
-            if (_ok and _frame is not None and _frame.ndim == 3
-                    and _frame.shape[2] == 3 and _frame.shape[0] > 0
-                    and _frame.shape[1] > 0):
-                break
-        cap.release()
-        _time.sleep(0.3)
-    else:
-        cap = None
-    if cap is None or not cap.isOpened():
-        if cap is not None:
-            cap.release()
+    # Camera 1 (the USB webcam) is tried first, then camera 0. Set CAMERA_INDEX to
+    # force one camera. Backends are validated with an actual read(), not just
+    # isOpened() -- some backends (MSMF, CAP_ANY) can report isOpened()=True
+    # while never delivering a single frame.
+    def open_camera(indices):
+        for index in indices:
+            for backend in (cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY):
+                cam = cv2.VideoCapture(index, backend)
+                if cam.isOpened():
+                    ok, frame = cam.read()
+                    if (ok and frame is not None and frame.ndim == 3
+                            and frame.shape[2] == 3 and frame.shape[0] > 0
+                            and frame.shape[1] > 0):
+                        return cam
+                cam.release()
+                time.sleep(0.3)
+        return None
+
+    env_index   = os.environ.get("CAMERA_INDEX", "").strip()
+    cam_indices = [int(env_index)] if env_index.isdigit() else [1, 0]
+    cap = open_camera(cam_indices)
+    if cap is None:
         raise RuntimeError(
-            "Could not open the webcam (index 1). Check that it's plugged in, "
-            "not in use by another application, and allowed under Windows camera "
-            "privacy settings."
+            f"Could not open the webcam (tried index {', '.join(map(str, cam_indices))}). "
+            "Check that it's plugged in, not in use by another application, and allowed "
+            "under Windows camera privacy settings."
         )
     cap.set(cv2.CAP_PROP_FRAME_WIDTH,  W)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, H)
@@ -158,6 +170,11 @@ def run_pen_tracing(level):
     def txt(img, s, x, y, scale=0.9, col=(255, 255, 255), thick=2):
         cv2.putText(img, s, (x, y), cv2.FONT_HERSHEY_DUPLEX,
                     scale, col, thick, cv2.LINE_AA)
+
+    def txt_fit(img, s, x, y, max_w, scale, col, thick=2):
+        """Draw text, shrinking it if needed so it stays within max_w pixels."""
+        tw = cv2.getTextSize(s, cv2.FONT_HERSHEY_DUPLEX, scale, thick)[0][0]
+        txt(img, s, x, y, scale * min(1.0, max_w / max(tw, 1)), col, thick)
 
     def panel(img, x, y, w, h, color=PAL["panel_bg"], alpha=0.6, accent=None):
         """Translucent HUD card, optionally with a colored top accent stripe."""
@@ -258,12 +275,30 @@ def run_pen_tracing(level):
                   cycles=type_cfg["wave_cycles"], peaks=type_cfg["zigzag_peaks"])
 
     # ── Calibration state ───────────────────────────────────────────────
+    # Two holds: the first measures the tip offset, the second (at another point)
+    # must agree with it. Offsets are averaged over the end of each hold: long enough
+    # to even out tremor, without the movement of the pen arriving at the circle.
     calibrated       = False
     calib_offset     = None   # (frac_x, frac_y) in marker-local basis
+    calib_first      = None   # offset from the first hold, waiting to be checked
+    calib_samples    = []     # (time, offset) while holding
     calib_hold_start = None
-    CALIB_POINT      = (cx, cy - MAX_BOX_H // 2 - 100)
+    calib_fails      = 0
+    calib_message    = ""
+    CALIB_POINTS     = ((cx, cy - MAX_BOX_H // 2 - 20), (cx, cy))
     CALIB_HOLD_TIME  = 1.5
+    CALIB_AVG_TIME   = 0.5
     CALIB_RADIUS     = 90
+    CALIB_MAX_ERROR  = 30     # px the two holds may disagree by
+
+    def tip_offset(frame_info, point):
+        """Offset that puts the pen tip at point, or None if the marker is edge-on."""
+        origin, basis_x, basis_y, center, pts = frame_info
+        try:
+            return np.linalg.solve(np.array([basis_x, basis_y], dtype=float).T,
+                                   np.array(point, dtype=float) - origin)
+        except np.linalg.LinAlgError:
+            return None
 
     def get_marker_frame(gray):
         """Detect marker; return (origin, basis_x, basis_y, center, corners) or None."""
@@ -290,7 +325,7 @@ def run_pen_tracing(level):
     trials = []           # list of dicts per completed/timed-out trial
     trace_points = []     # current trial's traced pen path (for drawing + jerk calc)
     score = 0
-    total_checkpoints_hit = 0
+    tracing_time = 0.0      # seconds spent actively tracing, for the pace
 
     def pick_shape_for(type_id):
         return random.choice(TYPES[type_id]["shapes"])
@@ -301,13 +336,15 @@ def run_pen_tracing(level):
     trial_idx         = 0
     trial_start_time  = None
     trial_active      = False  # becomes True once pen reaches checkpoint 0
+    trial_shown_time  = time.time()
+    trial_deviation   = {}     # checkpoint index -> distances (px) from the line there
 
     prev_pen_pos = None
     prev_vel     = None
     jerk_samples = []
 
     start_time = time.time()
-    aborted    = False
+    session_used = 0.0         # session clock when recalibration paused it
     prev_frame_time = 0
 
     # Transient on-screen message shown briefly whenever a trial ends, so a
@@ -320,30 +357,48 @@ def run_pen_tracing(level):
     def new_trial():
         nonlocal trial_type_id, trial_shape_name, trial_checkpoints, trial_idx
         nonlocal trial_start_time, trial_active, trace_points, prev_pen_pos, prev_vel
+        nonlocal trial_shown_time, trial_deviation, jerk_samples
         trial_type_id     = current_type
         cfg               = TYPES[trial_type_id]
         trial_shape_name  = pick_shape_for(trial_type_id)
         trial_checkpoints = build_shape(trial_shape_name, cfg, cfg["n_checkpoints"])
         trial_idx         = 0
         trial_start_time  = None
-        trial_active       = False
+        trial_active      = False
+        trial_shown_time  = time.time()
+        trial_deviation   = {}
+        jerk_samples      = []
         trace_points.clear()
         prev_pen_pos = None
         prev_vel     = None
 
+    def distance_from_line(pos):
+        """Shortest distance (px) from pos to the shape's outline."""
+        pts = np.array(trial_checkpoints, dtype=float)
+        a, ab = pts[:-1], pts[1:] - pts[:-1]
+        length2 = np.maximum((ab ** 2).sum(axis=1), 1e-9)
+        t = np.clip(((np.array(pos) - a) * ab).sum(axis=1) / length2, 0, 1)
+        return float(np.linalg.norm(a + t[:, None] * ab - pos, axis=1).min())
+
     def finish_trial(reason="completed"):
-        nonlocal jerk_samples, flash_message, flash_until
+        nonlocal flash_message, flash_until, tracing_time
         hit = trial_idx
         total = len(trial_checkpoints)
         elapsed_trial = (time.time() - trial_start_time) if trial_start_time else 0.0
         completion_pct = (hit / total) * 100 if total else 0.0
-        avg_jerk = float(np.mean(jerk_samples)) if jerk_samples else 0.0
+        avg_jerk = float(np.mean(jerk_samples)) if jerk_samples else None
+        # Average per checkpoint first, so pausing on one spot does not outweigh the rest.
+        deviation = (float(np.mean([np.mean(d) for d in trial_deviation.values()]))
+                     if trial_deviation else 0.0)
+        precision = max(0.0, 1.0 - deviation / TYPES[trial_type_id]["tolerance"])
+        tracing_time += elapsed_trial
         trials.append({
             "type": trial_type_id, "shape": trial_shape_name,
             "hit": hit, "total": total, "completion_pct": completion_pct,
             "time": elapsed_trial, "avg_jerk": avg_jerk,
+            "accuracy": completion_pct * precision,
+            "response": trial_start_time - trial_shown_time,
         })
-        jerk_samples = []
         if reason == "completed":
             flash_message = ("Shape Complete!", PAL["success"])
         else:
@@ -406,59 +461,67 @@ def run_pen_tracing(level):
         # ── Calibration phase ────────────────────────────────────────────
         if not calibrated:
             panel(img, W//2 - 480, 30, 960, 110, accent=PAL["accent"])
-            txt(img, "Hold your PEN TIP steady on the yellow circle",
-                W//2 - 430, 80, 1.0, PAL["yellow"])
-            txt(img, "(or press SPACE once aligned)",
-                W//2 - 260, 118, 0.7, PAL["white"])
+            step = 0 if calib_first is None else 1
+            calib_point = CALIB_POINTS[step]
+            txt(img, f"Step {step + 1} of 2: hold your PEN TIP on the yellow circle",
+                W//2 - 450, 80, 1.0, PAL["yellow"])
+            txt_fit(img, calib_message or "(or press SPACE once aligned)",
+                    W//2 - 450, 118, 900, 0.7, PAL["white"])
 
-            cv2.circle(img, CALIB_POINT, CALIB_RADIUS, PAL["yellow"], 3)
-            cv2.circle(img, CALIB_POINT, 6, PAL["yellow"], -1)
+            cv2.circle(img, calib_point, CALIB_RADIUS, PAL["yellow"], 3)
+            cv2.circle(img, calib_point, 6, PAL["yellow"], -1)
 
+            sample, held = None, 0.0
             if frame_info is not None:
-                dist_to_target = np.hypot(center[0]-CALIB_POINT[0], center[1]-CALIB_POINT[1])
-                if dist_to_target < CALIB_RADIUS + 40:
-                    if calib_hold_start is None:
-                        calib_hold_start = time.time()
-                    held = time.time() - calib_hold_start
-                    bar_w = int(220 * min(1.0, held / CALIB_HOLD_TIME))
-                    bx, by = W//2-110, H//2+H//4
-                    panel(img, bx, by, 220, 26, accent=None)
-                    cv2.rectangle(img, (bx, by), (bx + bar_w, by + 26), PAL["success"], -1)
-                    if held >= CALIB_HOLD_TIME:
-                        target = np.array(CALIB_POINT, dtype=float) - origin
-                        Bmat = np.array([basis_x, basis_y]).T
-                        try:
-                            frac = np.linalg.solve(Bmat, target)
-                            calib_offset = (float(frac[0]), float(frac[1]))
-                            calibrated = True
-                            start_time = time.time()
-                            new_trial()
-                        except np.linalg.LinAlgError:
-                            calib_hold_start = None
-                else:
-                    calib_hold_start = None
+                if np.hypot(center[0]-calib_point[0], center[1]-calib_point[1]) < CALIB_RADIUS + 40:
+                    sample = tip_offset(frame_info, calib_point)
             else:
-                calib_hold_start = None
                 panel(img, W//2 - 320, H - 110, 640, 50, accent=PAL["danger"])
                 txt(img, "Show the pen marker to the camera",
                     W//2 - 290, H - 78, 0.8, PAL["warn"])
 
+            if sample is None:
+                calib_hold_start = None
+                calib_samples    = []
+            else:
+                if calib_hold_start is None:
+                    calib_hold_start = time.time()
+                calib_samples.append((time.time(), sample))
+                held = time.time() - calib_hold_start
+                bar_w = int(220 * min(1.0, held / CALIB_HOLD_TIME))
+                bx, by = W//2-110, H//2+H//4
+                panel(img, bx, by, 220, 26, accent=None)
+                cv2.rectangle(img, (bx, by), (bx + bar_w, by + 26), PAL["success"], -1)
+
             cv2.imshow("AR Pen Tracing", img)
             key = cv2.waitKey(1) & 0xFF
             if key == 27:
-                aborted = True
                 break
-            if key == 32 and frame_info is not None:  # SPACE manual calibrate
-                target = np.array(CALIB_POINT, dtype=float) - origin
-                Bmat = np.array([basis_x, basis_y]).T
-                try:
-                    frac = np.linalg.solve(Bmat, target)
-                    calib_offset = (float(frac[0]), float(frac[1]))
-                    calibrated = True
-                    start_time = time.time()
-                    new_trial()
-                except np.linalg.LinAlgError:
-                    pass
+            if key == ord('r'):   # start over from the first circle
+                calib_first, calib_samples, calib_hold_start = None, [], None
+                calib_message = ""
+            elif sample is not None and (held >= CALIB_HOLD_TIME or key == 32):
+                newest = calib_samples[-1][0]
+                offset = np.mean([s for t, s in calib_samples
+                                  if newest - t <= CALIB_AVG_TIME], axis=0)
+                calib_samples, calib_hold_start = [], None
+                if calib_first is None:
+                    calib_first   = offset
+                    calib_message = "Good. Now hold the pen tip on the second circle."
+                else:
+                    predicted = pen_tip_from_frame(frame_info, calib_first)
+                    measured  = pen_tip_from_frame(frame_info, offset)
+                    error = np.hypot(predicted[0]-measured[0], predicted[1]-measured[1])
+                    if error <= CALIB_MAX_ERROR:
+                        calib_offset = tuple((calib_first + offset) / 2)
+                        calibrated   = True
+                        start_time   = time.time() - session_used
+                        new_trial()
+                    else:
+                        calib_fails  += 1
+                        calib_message = (f"The two holds were {error:.0f} px apart. "
+                                         "Try again with the pen tip on the circle.")
+                    calib_first = None
             continue
 
         # ── Tracing phase ────────────────────────────────────────────────
@@ -502,7 +565,6 @@ def run_pen_tracing(level):
                     trial_active = True
                     trial_start_time = time.time()
                     trial_idx = 1
-                    total_checkpoints_hit += 1
                     score += 10
             else:
                 # Lookahead forgiveness for fast movement that skips slightly
@@ -519,11 +581,11 @@ def run_pen_tracing(level):
                     effective_tolerance = tolerance if k == 0 else tolerance * 0.6
                     if d < effective_tolerance:
                         trial_idx += (k + 1)
-                        total_checkpoints_hit += 1
                         score += 10
                         break
 
                 trace_points.append(pen_pos)
+                trial_deviation.setdefault(trial_idx, []).append(distance_from_line(pen_pos))
 
                 if prev_pen_pos is not None:
                     vel = (pen_pos[0]-prev_pen_pos[0], pen_pos[1]-prev_pen_pos[1])
@@ -536,8 +598,10 @@ def run_pen_tracing(level):
                 if trial_idx >= len(trial_checkpoints):
                     score += 20  # completion bonus
                     finish_trial(reason="completed")
-                elif trial_start_time and (time.time() - trial_start_time) > trial_time_cap:
-                    finish_trial(reason="timeout")
+
+        # Checked even while the marker is hidden, so a shape can always time out.
+        if trial_active and (time.time() - trial_start_time) > trial_time_cap:
+            finish_trial(reason="timeout")
 
         if len(trace_points) > 1:
             cv2.polylines(img, [np.array(trace_points, dtype=np.int32)],
@@ -555,7 +619,7 @@ def run_pen_tracing(level):
 
         # ── HUD: top-left stats card ──────────────────────────────────────
         panel(img, 20, 20, 340, 210, accent=type_color)
-        txt(img, f"Type {trial_type_id}: {cfg['label']}", 36, 55, 0.68, type_color)
+        txt_fit(img, f"Type {trial_type_id}: {cfg['label']}", 36, 55, 308, 0.68, type_color)
         txt(img, f"Shape: {trial_shape_name}", 36, 92, 0.85, PAL["white"])
         txt(img, f"Score: {score}", 36, 130, 0.85, PAL["success"])
         txt(img, f"Trials done: {len(trials)}", 36, 165, 0.75, PAL["accent"])
@@ -577,7 +641,8 @@ def run_pen_tracing(level):
             cv2.rectangle(overlay, (x, ty0), (x + tab_w, ty0 + tab_h), bg, -1)
             cv2.addWeighted(overlay, alpha, img, 1 - alpha, 0, dst=img)
             label_col = PAL["white"] if active else PAL["subtext"]
-            txt(img, f"{i}: {tcfg['label']}", x + 10, ty0 + 31, 0.52, label_col, 1)
+            txt_fit(img, f"{i}: {tcfg.get('tab', tcfg['label'])}", x + 10, ty0 + 31,
+                    tab_w - 20, 0.52, label_col, 1)
 
         if pen_pos is None:
             panel(img, W//2 - 260, H - 110, 520, 50, accent=PAL["danger"])
@@ -598,9 +663,10 @@ def run_pen_tracing(level):
         cv2.imshow("AR Pen Tracing", img)
         key = cv2.waitKey(1) & 0xFF
         if key == 27:
-            aborted = True
             break
         if key == ord('r'):
+            session_used = time.time() - start_time
+            calib_first, calib_samples, calib_message = None, [], ""
             calibrated = False
             calib_offset = None
             calib_hold_start = None
@@ -609,28 +675,31 @@ def run_pen_tracing(level):
 
     # if a trial was mid-way when time ran out, log it as a timed-out trial
     if calibrated and trial_active and trial_idx < len(trial_checkpoints):
-        finish_trial()
+        finish_trial(reason="timeout")
 
     cap.release()
     cv2.destroyAllWindows()
 
     # ── Metrics ──────────────────────────────────────────────────────────
     if trials:
-        completion_pcts = [t["completion_pct"] for t in trials]
-        jerks           = [t["avg_jerk"] for t in trials if t["avg_jerk"] > 0]
+        jerks = [t["avg_jerk"] for t in trials if t["avg_jerk"] is not None]
 
-        accuracy = float(np.mean(completion_pcts))              # 0-100
-        avg_response_time = float(np.mean([t["time"] / max(t["hit"], 1) for t in trials]))
-        elapsed_total = max(time.time() - start_time, 1)
-        speed = total_checkpoints_hit / elapsed_total            # checkpoints/sec
+        accuracy   = float(np.mean([t["accuracy"] for t in trials]))         # 0-100
+        completion = float(np.mean([t["completion_pct"] for t in trials]))   # 0-100
+        avg_response_time = float(np.mean([t["response"] for t in trials]))
 
-        avg_jerk = float(np.mean(jerks)) if jerks else 0.0
-        # Smoothness score: lower jerk -> higher score. 40px/frame^2 chosen as a
-        # rough "very tremorous" reference point; this is a relative progress
-        # indicator, not a clinical tremor measurement.
-        smoothness = max(0.0, 100.0 - min(avg_jerk, 40.0) / 40.0 * 100.0)
+        # Smoothness: lower jerk -> higher score. 40px/frame^2 chosen as a rough
+        # "very tremorous" reference point; this is a relative progress indicator,
+        # not a clinical tremor measurement. Scaled by completion so that holding
+        # the pen still does not count as a smooth trace.
+        avg_jerk   = float(np.mean(jerks)) if jerks else 40.0
+        smoothness = (100.0 - min(avg_jerk, 40.0) / 40.0 * 100.0) * completion / 100.0
 
-        motor_score = (accuracy * 0.4) + (smoothness * 0.4) + (speed * 20)
+        # Pace: checkpoints per second of tracing. FULL_PACE and faster scores 100.
+        FULL_PACE = 5.0
+        pace = min(sum(t["hit"] for t in trials) / max(tracing_time, 1.0) / FULL_PACE, 1.0) * 100.0
+
+        motor_score = accuracy * 0.4 + smoothness * 0.4 + pace * 0.2   # 0-100
     else:
         accuracy = 0.0
         avg_response_time = 0.0

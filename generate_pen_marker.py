@@ -5,7 +5,8 @@ Run this once:
     python generate_pen_marker.py
 
 It creates 'pen_marker.png' in the same folder. Print it so the black
-square ends up about 3-4 cm per side, cut around the white border, and
+square ends up about 3-4 cm per side. Cut along the outside of the white
+border (keep the border: the camera needs it to find the marker), and
 tape it flat to a small cardboard tab attached near the tip of a pen or
 marker, facing outward so the webcam can see it while the patient writes.
 """
@@ -24,7 +25,7 @@ else:  # legacy OpenCV (<4.7)
     marker_img = cv2.aruco.drawMarker(aruco_dict, MARKER_ID, IMAGE_SIZE_PX)
 
 # add a white border/quiet zone so detection is more reliable
-border = 60
+border = 100   # one marker cell, the minimum quiet zone
 bordered = cv2.copyMakeBorder(
     marker_img, border, border, border, border,
     cv2.BORDER_CONSTANT, value=255
