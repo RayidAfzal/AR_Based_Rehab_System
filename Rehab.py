@@ -37,6 +37,16 @@ except Exception as e:
     FES_IMPORT_ERROR = str(e)
 else:
     FES_IMPORT_ERROR = ""
+
+# Pen Tracing needs OpenCV's ArUco module and a printed marker (generate_pen_marker.py).
+try:
+    from game_pen_tracing import run_pen_tracing
+except Exception as e:
+    run_pen_tracing = None
+    PEN_IMPORT_ERROR = str(e)
+else:
+    PEN_IMPORT_ERROR = ""
+
 # Keep relay logs together instead of in whatever folder the app was started from.
 os.environ.setdefault("FES_LOG_DIR", get_data_path("fes_logs"))
 
@@ -50,7 +60,7 @@ BASE_DIR     = os.path.dirname(os.path.abspath(__file__))
 CSV_FILE      = get_data_path("patient_data.csv")
 PATIENTS_FILE = get_data_path("patients.json")
 
-GAME_OPTIONS  = ["Finger Tap", "Balloon Rehab", "Laser Slice", "Fruit Ninja", "Finger Touch"]
+GAME_OPTIONS  = ["Finger Tap", "Balloon Rehab", "Laser Slice", "Fruit Ninja", "Finger Touch", "Pen Tracing"]
 LEVEL_OPTIONS = ["Easy", "Medium", "Hard"]
 
 COLORS = {
@@ -629,6 +639,11 @@ class NeuroRehabApp(ctk.CTk):
                 f"Could not import Finger Touch.\n\n{FES_IMPORT_ERROR}")
             return
 
+        if game == "Pen Tracing" and run_pen_tracing is None:
+            messagebox.showerror("Module Missing",
+                f"Could not import Pen Tracing.\n\n{PEN_IMPORT_ERROR}")
+            return
+
         self.set_busy(True)
         self.withdraw()
 
@@ -643,6 +658,8 @@ class NeuroRehabApp(ctk.CTk):
                 score, acc, rt, motor = run_fruit_ninja(level)
             elif game == "Finger Touch":
                 score, acc, rt, motor = run_finger_touch(level)
+            elif game == "Pen Tracing":
+                score, acc, rt, motor = run_pen_tracing(level)
             else:
                 raise ValueError("Unknown game selection.")
 
