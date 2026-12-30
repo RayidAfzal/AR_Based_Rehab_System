@@ -33,6 +33,9 @@ Interactive balloon popping exercise designed to enhance hand-eye coordination, 
 - ### Laser Slice 🪚
 Fast-paced gesture slicing module focused on improving precision, reflexes, and upper-limb motor coordination.
 
+- ### Pen Tracing ✏️
+Tracing shapes with a real pen to practise handwriting and fine motor control. Print the marker first: run `python generate_pen_marker.py`, print `pen_marker.png` with the black square 3-4 cm wide, keep its white border, and fix it near the pen tip.
+
 ---
 
 ## 📂 Project Structure
@@ -47,6 +50,8 @@ AR-NeuroRehab-System/
 ├── game_finger_tap.py
 ├── game_fruit_ninja.py
 ├── game_laser_slice.py
+├── game_pen_tracing.py
+├── generate_pen_marker.py
 ├── Rehab.py
 ├── utils.py
 │
