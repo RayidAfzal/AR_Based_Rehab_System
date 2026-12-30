@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+build/
+dist/
+
+# Patient data and session results: keep these off GitHub
+patient_data.csv
+patients.json
+rehab_progress.csv
+fes_log_*.csv
+fes_ctrl_*.csv
+fes_logs/
+
+# Phase 1 slides and session data (contains participant IDs)
+finger_fes/New folder/
